@@ -1,0 +1,171 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Create 2 free-tier EC2 (Amazon Linux 2) instances, Security Group with syslog ports,
+  an internal Network Load Balancer (UDP 514), UDP Target Group and Listener, and
+  register the instances as targets.
+
+Parameters:
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: test_key
+    Description: "EC2 KeyPair for SSH"
+
+  AdminSshCidr:
+    Type: String
+    Default: 10.0.71.0/24
+    Description: "CIDR allowed SSH access"
+
+  InstanceType:
+    Type: String
+    Default: t2.micro
+    Description: "EC2 instance type (free-tier: t2.micro)"
+
+  PortNumber:
+    Type: Number
+    Default: 514
+    Description: "Syslog port (514)"
+
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+    Description: "Latest Amazon Linux 2 AMI via SSM Parameter"
+
+Metadata:
+  Note: >
+    VPC is hardcoded to vpc-097f7407a77bfeab0 (Edge-VPC-WAF).
+    Subnets are hardcoded below 
+    Change parameters if needed before deploy.
+
+Resources:
+  SgSyslogCFN:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: "Security group for Sentinel Syslog servers"
+      VpcId: vpc-097f7407a77bfeab0
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 514
+          ToPort: 514
+          CidrIp: 10.0.66.0/24
+          Description: "Allow TCP 514 from site-1"
+        - IpProtocol: udp
+          FromPort: 514
+          ToPort: 514
+          CidrIp: 10.0.66.0/24
+          Description: "Allow UDP 514 from site-1"
+        - IpProtocol: tcp
+          FromPort: 514
+          ToPort: 514
+          CidrIp: 10.0.65.0/24
+          Description: "Allow TCP 514 from site-2"
+        - IpProtocol: udp
+          FromPort: 514
+          ToPort: 514
+          CidrIp: 10.0.65.0/24
+          Description: "Allow UDP 514 from site-2"
+        - IpProtocol: tcp
+          FromPort: 514
+          ToPort: 514
+          CidrIp: 10.0.64.0/24
+          Description: "Allow TCP 514 from site-3"
+        - IpProtocol: udp
+          FromPort: 514
+          ToPort: 514
+          CidrIp: 10.0.64.0/24
+          Description: "Allow UDP 514 from site-3"
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AdminSshCidr
+      Tags:
+        - Key: Name
+          Value: sg-sentinel-syslog-cfn
+
+  SyslogInstance1:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      SubnetId: subnet-0835fd79e2112f613
+      SecurityGroupIds:
+        - !Ref SgSyslogCFN
+      Tags:
+        - Key: Name
+          Value: sec-prd-slog-01-cfn
+
+  SyslogInstance2:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      SubnetId: subnet-0e2ad50fc15e6b6bf
+      SecurityGroupIds:
+        - !Ref SgSyslogCFN
+      Tags:
+        - Key: Name
+          Value: sec-prd-slog-02-cfn
+
+  NLBsyslog:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: NLB-syslogserver-prd-logging-01
+      Type: network
+      Scheme: internal
+      Subnets:
+        - subnet-0835fd79e2112f613
+        - subnet-0e2ad50fc15e6b6bf
+      Tags:
+        - Key: Name
+          Value: NLB-syslogserver-prd-logging-01
+
+  SyslogTargetGroupUDP:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: tg-sentinel-syslog-prd-514-udp
+      Port: !Ref PortNumber
+      Protocol: UDP
+      VpcId: vpc-097f7407a77bfeab0
+      TargetType: instance
+      HealthCheckProtocol: TCP
+      HealthCheckPort: '514'
+      Targets:
+        - Id: !Ref SyslogInstance1
+          Port: !Ref PortNumber
+        - Id: !Ref SyslogInstance2
+          Port: !Ref PortNumber
+      Tags:
+        - Key: Name
+          Value: tg-sentinel-syslog-prd-514-udp
+
+  NLBListenerUDP:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref NLBsyslog
+      Port: !Ref PortNumber
+      Protocol: UDP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref SyslogTargetGroupUDP
+
+Outputs:
+  Instance1Id:
+    Description: "EC2 Instance 1 ID"
+    Value: !Ref SyslogInstance1
+
+  Instance2Id:
+    Description: "EC2 Instance 2 ID"
+    Value: !Ref SyslogInstance2
+
+  SecurityGroupId:
+    Description: "Security Group for syslog servers"
+    Value: !Ref SgSyslogCFN
+
+  NLBArn:
+    Description: "Network Load Balancer ARN"
+    Value: !Ref NLBsyslog
+
+  TargetGroupArn:
+    Description: "Syslog Target Group ARN"
+    Value: !Ref SyslogTargetGroupUDP
